@@ -9,7 +9,14 @@ import config from '../config';
 
 export interface CacheRedis {
   get(key: string): Promise<string | null>;
-  set(key: string, value: string, seconds: number): Promise<any>;
+  /**
+   * 与 ioredis 一致：`SET key value EX seconds`。
+   *
+   * 第三参数**必须**是字符串 `'EX'` —— 直接传秒数（`set(k, v, 60)`）拼出来的是
+   * `SET key value 60`，Redis 会回 `ERR syntax error`。榜单一挂整个排行榜就查不出数据，
+   * 而且旧单测的假 Redis 按「第三参数=秒」写，永远绿，掩盖了这个问题（`GM-snake-47`）。
+   */
+  set(key: string, value: string, mode: 'EX', seconds: number): Promise<any>;
   del(...keys: string[]): Promise<any>;
 }
 
@@ -33,7 +40,7 @@ export class LeaderboardCache {
   }
 
   async set(game_id: string, board: string | undefined, rows: any[]): Promise<void> {
-    await this.redis.set(boardKey(game_id, board), JSON.stringify(rows.slice(0, BOARD_SIZE)), BOARD_TTL);
+    await this.redis.set(boardKey(game_id, board), JSON.stringify(rows.slice(0, BOARD_SIZE)), 'EX', BOARD_TTL);
   }
 
   /** 写分后删具体分榜 + 总榜（同一玩家的 score 也变了） */

@@ -46,7 +46,12 @@ export const SNAKE_WORLD_H = 3400;
 export const SNAKE_FOOD_COUNT = 250;
 
 /** 场上同时存在的道具数量 */
-export const SNAKE_ITEM_COUNT = 8;
+/**
+ * GM-snake-46：道具数量随食物密度一起上调（8 → 16）。
+ * 食物从 100 加到 250 之后，8 个道具在整张图上几乎碰不到；
+ * 磁铁/星星各 8 个，跑一段就能遇到一个。
+ */
+export const SNAKE_ITEM_COUNT = 16;
 /**
  * 食物分档：小食物数量多、大食物数量少。
  * - radius 决定视觉大小与碰撞判定；
@@ -111,8 +116,10 @@ export interface SnakeItemDef {
 export const SNAKE_ITEM_DEFS: SnakeItemDef[] = [
   // radius 从 11 改到 15（GM-snake-45）：道具只有食物的一半大，
   // 在 2.5 倍密度的食物里根本不显眼；直接放大一圈，一眼能分出来。
-  { kind: 2, key: 'magnet', label: '磁铁', weight: 50, radius: 15, durationMs: 6000 },
-  { kind: 3, key: 'star', label: '星星', weight: 50, radius: 15, durationMs: 2500 },
+  // GM-snake-46：生效时间延长 —— 磁铁 6s → 9s（220px 吸力下 6s 才吸到几十颗，太短）；
+  // 星星 2.5s → 4s（重生护盾就有 3s，道具无敌比出生保护还短不合理）。
+  { kind: 2, key: 'magnet', label: '磁铁', weight: 50, radius: 15, durationMs: 9000 },
+  { kind: 3, key: 'star', label: '星星', weight: 50, radius: 15, durationMs: 4000 },
 ];
 /** kind -> 定义（吃判定与皮肤查找都走它，避免散落的 if 分支） */
 export const SNAKE_ITEM_BY_KIND: Record<number, SnakeItemDef> = Object.fromEntries(

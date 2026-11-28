@@ -265,7 +265,8 @@ export class PlayerService {
     const game_id = String(game._id);
 
     // 缓存的是 Top100；空数组也缓存（raw='[]' Truthy），避免空榜反复打 Mongo
-    const cached = await boardCache.get(game_id, board);
+    // 缓存故障（Redis 抖动 / 语法不兼容）不能拖死排行榜：读失败就当未命中，回源查库
+    const cached = await boardCache.get(game_id, board).catch(() => null);
     if (cached) return cached.slice(0, limit);
 
     let rows: any[];
@@ -279,7 +280,8 @@ export class PlayerService {
     } else {
       rows = await MPlayer.find({ game_id: game._id }).limit(100).sort({ score: -1, exp: -1 }).lean(true);
     }
-    await boardCache.set(game_id, board, rows);
+    // 写缓存同样容错：写不进去最多下次再查一遍库，绝不能因此把榜单接口打成异常
+    await boardCache.set(game_id, board, rows).catch(() => {});
     return rows.slice(0, limit);
   }
 

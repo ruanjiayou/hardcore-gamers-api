@@ -168,7 +168,8 @@ describe('贪吃蛇规则（规格 §12 验收用例）', () => {
     expect(SNAKE_SEG_SPACING).toBe(22);
     // GM-snake-45：食物密度 ×2.5（100 → 250）
     expect(SNAKE_FOOD_COUNT).toBe(250);
-    expect(SNAKE_ITEM_COUNT).toBe(8);
+    // GM-snake-46：道具数量随食物密度上调（8 → 16）
+    expect(SNAKE_ITEM_COUNT).toBe(16);
     expect(SNAKE_MIN_TURN_RADIUS).toBe(25);
     // 道具是注册表：种类、kind 与规格一致，加新道具只加一项
     expect(SNAKE_ITEM_DEFS.map(d => d.key)).toEqual(['magnet', 'star']);
@@ -355,7 +356,8 @@ describe('贪吃蛇规则（规格 §12 验收用例）', () => {
     const state = makeState([a], [itemAt(600, 600, SNAKE_KIND_MAGNET), far, near], { variant: 'endless' });
     // 第 1 tick：磁铁被吃掉（吸附在吃判定之前，故本 tick 还不生效）
     stepSnake(state, { dt: STEP, now });
-    expect(a.magnetUntil).toBe(now + 6000);
+    // GM-snake-46：磁铁 6s → 9s
+    expect(a.magnetUntil).toBe(now + 9000);
     // 第 2 tick：220px 内的食物被拉向蛇头，220px 外的不动
     const before = state.food.find(f => f.id === near.id);
     const nearX = before?.x ?? NaN;
@@ -366,7 +368,7 @@ describe('贪吃蛇规则（规格 §12 验收用例）', () => {
     const later = now + 4000;
     state.food.push(itemAt(a.x, a.y, SNAKE_KIND_MAGNET));
     stepSnake(state, { dt: STEP, now: later });
-    expect(a.magnetUntil).toBe(later + 6000);
+    expect(a.magnetUntil).toBe(later + 9000);
   });
 
   // ---------- 12 星星 ----------
@@ -375,9 +377,10 @@ describe('贪吃蛇规则（规格 §12 验收用例）', () => {
     const b = snakeFromPath('b', [[340, 200], [340, 400]]);
     const state = makeState([a, b], [itemAt(306, 300, SNAKE_KIND_STAR)], { variant: 'endless' });
     stepSnake(state, { dt: STEP, now });
-    expect(a.invincibleUntil).toBe(now + 2500);
+    // GM-snake-46：星星 2.5s → 4s（比出生保护 3s 长）
+    expect(a.invincibleUntil).toBe(now + 4000);
     // 视觉字段同步生效：starUntil 让客户端画星星金圈（与无敌蓝圈区分）
-    expect(a.starUntil).toBe(now + 2500);
+    expect(a.starUntil).toBe(now + 4000);
     // 无敌期间穿过 B 的身体（x=340）也不死
     for (let i = 0; i < 8; i++) stepSnake(state, { dt: STEP, now: now + (i + 1) * 50 });
     expect(a.alive).toBe(true);
@@ -385,8 +388,8 @@ describe('贪吃蛇规则（规格 §12 验收用例）', () => {
     const later = now + 1000;
     state.food.push(itemAt(a.x, a.y, SNAKE_KIND_STAR));
     stepSnake(state, { dt: STEP, now: later });
-    expect(a.invincibleUntil).toBe(later + 2500);
-    expect(a.starUntil).toBe(later + 2500);
+    expect(a.invincibleUntil).toBe(later + 4000);
+    expect(a.starUntil).toBe(later + 4000);
     // 不免墙
     a.invincibleUntil = later + 10_000;
     a.starUntil = later + 10_000;

@@ -6,17 +6,26 @@ function fakeRedis() {
   const data = new Map<string, string>();
   const ttl = new Map<string, number>();
   const calls: string[] = [];
+  let lastMode = '';
   const redis: CacheRedis = {
     async get(k) { calls.push(`get:${k}`); return data.get(k) ?? null; },
-    async set(k, v, s) { calls.push(`set:${k}`); data.set(k, v); ttl.set(k, s); return 1; },
+    // 与 ioredis 同签名：`set(k, v, 'EX', seconds)`。旧假对象按 `set(k, v, 秒数)` 实现，
+    // 把真实 Redis 的 syntax error 盖了过去，所以这里要**记录 mode** 并断言是 'EX'
+    async set(k, v, mode, sec) {
+      calls.push(`set:${k}`);
+      lastMode = mode;
+      data.set(k, v);
+      ttl.set(k, sec);
+      return 1;
+    },
     async del(...ks) { calls.push(`del:${ks.join(',')}`); ks.forEach(k => data.delete(k)); return ks.length; },
   };
-  return { redis, data, ttl, calls };
+  return { redis, data, ttl, calls, mode: () => lastMode };
 }
 
 describe('排行榜缓存', () => {
   test('未命中返回 null；写入后命中，且只缓存 Top100', async () => {
-    const { redis, data, ttl } = fakeRedis();
+    const { redis, data, ttl, mode } = fakeRedis();
     const cache = new LeaderboardCache(redis);
     expect(await cache.get('g1', 'endless')).toBeNull();
 
@@ -24,6 +33,8 @@ describe('排行榜缓存', () => {
     await cache.set('g1', 'endless', rows);
     expect(JSON.parse(data.get(boardKey('g1', 'endless'))!).length).toBe(BOARD_SIZE);
     expect(ttl.get(boardKey('g1', 'endless'))).toBe(BOARD_TTL);
+    // 回归：TTL 必须以 `EX` 模式传，直接传秒数会让真实 Redis 回 ERR syntax error
+    expect(mode()).toBe('EX');
     expect((await cache.get('g1', 'endless'))!.length).toBe(BOARD_SIZE);
   });
 

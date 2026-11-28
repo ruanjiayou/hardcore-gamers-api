@@ -15,6 +15,7 @@
 import type { Server } from 'socket.io';
 import { MMatch, MPlayer, MRoom } from '../models';
 import constant from '../constant';
+import redis from '../utils/redis';
 import {
   SNAKE_RADIUS,
   SNAKE_SEG_SPACING,
@@ -89,6 +90,12 @@ export interface SnakeSnapshot {
    * 客户端用它做本地预测 —— 与服务端权威必须是同一份数值，否则蛇会「拉丝」。
    */
   params?: SnakeParams;
+  /**
+   * 全游戏**今日最高分**（跨房间、跨玩家）。
+   * 对战页 HUD 顶部显示它，而不是玩家自己的当前分 —— 玩家想知道「今天的纪录是多少」。
+   * 值来自 Redis 的日榜 key，每 5s 刷新一次，读不到就是 0（不影响对局）。
+   */
+  todayBest?: number;
   /** 座位表（id + 昵称 + 队伍 + 蛇皮肤），客户端据此显示玩家名与头顶标签 */
   players: { id: string; nickname: string; team: string; skin: string }[];
   /**
@@ -252,6 +259,8 @@ export class SnakeRuntimeService {
   start(io: Server, hook: SnakeFinishHook) {
     this.io = io;
     this.hook = hook;
+    // 先把今日最高分读进来：开局第一帧 HUD 顶部就有数，不用等第一次刷新
+    void this.refreshTodayBest();
     console.log('🐍 贪吃蛇运行时已就绪（无尽 + 多人）');
   }
 
@@ -562,6 +571,8 @@ export class SnakeRuntimeService {
       );
       // 上榜成功 → 失效缓存，死亡弹框里的榜单当场就是新分数（SB-062）
       await playerService.invalidateLeaderboard(player_id, board);
+      // 同时并入「今日全游戏最高分」，对战页 HUD 顶部显示它
+      void this.bumpTodayBest(score);
     } catch (error) {
       console.log('❌ 贪吃蛇分数上榜失败:', error);
     }
@@ -631,6 +642,54 @@ export class SnakeRuntimeService {
     return this.runtimes.has(match_id);
   }
 
+  /** 今日最高分的内存缓存：`{ day, score, at }`，避免每 tick 打一次 Redis */
+  private todayBest = { day: '', score: 0, at: 0 };
+
+  /** 今日日榜的 Redis key（按服务器本地日期分桶，跨天自动换 key） */
+  private todayKey() {
+    const d = new Date();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `snake:today-best:${d.getFullYear()}-${m}-${day}`;
+  }
+
+  /**
+   * 把一个分数并进今日最高分（Redis `max` 语义 + 内存缓存）。
+   * TTL 48h：今天的 key 明天还能查到，后天自然过期，不用定时清理。
+   */
+  private async bumpTodayBest(score: number) {
+    const key = this.todayKey();
+    const day = key.slice(-10);
+    if (this.todayBest.day !== day) this.todayBest = { day, score: 0, at: 0 };
+    if (score > this.todayBest.score) this.todayBest.score = score;
+    try {
+      const cur = Number(await redis.get(key)) || 0;
+      if (score > cur) await redis.set(key, String(score), 'EX', 172800);
+    } catch (error) {
+      console.log('❌ 今日最高分写入失败:', error);
+    }
+  }
+
+  /** 周期性从 Redis 拉今日最高分（别的房间/别的进程写的也要能看到） */
+  private async refreshTodayBest() {
+    const key = this.todayKey();
+    const day = key.slice(-10);
+    this.todayBest.at = Date.now();
+    try {
+      const v = Number(await redis.get(key)) || 0;
+      if (this.todayBest.day !== day) this.todayBest = { day, score: v, at: Date.now() };
+      else if (v > this.todayBest.score) this.todayBest.score = v;
+    } catch {
+      /* Redis 抖动不影响对局，继续用缓存值 */
+    }
+  }
+
+  /** 快照里用的今日最高分（只读缓存，绝不 await） */
+  private todayBestScore(): number {
+    const day = this.todayKey().slice(-10);
+    return this.todayBest.day === day ? this.todayBest.score : 0;
+  }
+
   private schedule(rt: Runtime) {
     // 补偿 tick 内部耗时（step + 广播 + 落库），否则实际频率会一路掉到 16Hz 以下
     const spent = Date.now() - rt.lastTickAt;
@@ -654,6 +713,14 @@ export class SnakeRuntimeService {
 
     // 每 10 个 tick（约 1s）落库一次，控制写库频率
     if (rt.state.tick % 10 === 1) void this.persist(rt);
+    // 今日最高分 5s 刷新一次（别的房间/别的进程写的也要看到），不阻塞 tick
+    if (Date.now() - this.todayBest.at > 5000) void this.refreshTodayBest();
+    // 局中破纪录时当场就在 HUD 上看到（只更内存，写 Redis 留给死亡结算，避免每 tick 打库）
+    const liveBest = rt.state.snakes.reduce((m, s) => Math.max(m, Math.floor(s.score || 0)), 0);
+    if (liveBest > this.todayBestScore()) {
+      const day = this.todayKey().slice(-10);
+      this.todayBest = { day, score: liveBest, at: this.todayBest.at };
+    }
 
     if (result.over) {
       this.runtimes.delete(rt.match_id);
@@ -753,6 +820,7 @@ export class SnakeRuntimeService {
         awaiting: !s.alive && (state.variant || 'team') === 'endless',
         respawns: s.respawns || 0,
       })),
+      todayBest: this.todayBestScore(),
       status: state.status,
       winner: state.winner,
       teamScores: state.teamScores || {},
