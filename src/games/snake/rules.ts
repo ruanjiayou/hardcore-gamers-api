@@ -36,8 +36,15 @@ export type SnakeVariant = 'endless' | 'team';
 /** 世界尺寸（像素）：远大于视口，镜头跟随主角 */
 export const SNAKE_WORLD_W = 4800;
 export const SNAKE_WORLD_H = 3400;
-/** 场上同时存在的普通食物数量 */
-export const SNAKE_FOOD_COUNT = 100;
+/**
+ * 场上同时存在的普通食物数量。
+ *
+ * GM-snake-45：密度加大 2.5 倍（100 → 250）。原来一屏只能看到几颗、
+ * 跑半天才碰一个；现在 4800×3400 的地图上平均每 256×256 就有一颗，
+ * 起手就能连吃。
+ */
+export const SNAKE_FOOD_COUNT = 250;
+
 /** 场上同时存在的道具数量 */
 export const SNAKE_ITEM_COUNT = 8;
 /**
@@ -102,8 +109,10 @@ export interface SnakeItemDef {
   durationMs: number;
 }
 export const SNAKE_ITEM_DEFS: SnakeItemDef[] = [
-  { kind: 2, key: 'magnet', label: '磁铁', weight: 50, radius: 11, durationMs: 6000 },
-  { kind: 3, key: 'star', label: '星星', weight: 50, radius: 11, durationMs: 2500 },
+  // radius 从 11 改到 15（GM-snake-45）：道具只有食物的一半大，
+  // 在 2.5 倍密度的食物里根本不显眼；直接放大一圈，一眼能分出来。
+  { kind: 2, key: 'magnet', label: '磁铁', weight: 50, radius: 15, durationMs: 6000 },
+  { kind: 3, key: 'star', label: '星星', weight: 50, radius: 15, durationMs: 2500 },
 ];
 /** kind -> 定义（吃判定与皮肤查找都走它，避免散落的 if 分支） */
 export const SNAKE_ITEM_BY_KIND: Record<number, SnakeItemDef> = Object.fromEntries(

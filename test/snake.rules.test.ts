@@ -166,12 +166,15 @@ describe('贪吃蛇规则（规格 §12 验收用例）', () => {
     expect(SNAKE_BODY_LENGTH).toBe(160);
     expect(SNAKE_MAX_LENGTH).toBe(2400);
     expect(SNAKE_SEG_SPACING).toBe(22);
-    expect(SNAKE_FOOD_COUNT).toBe(100);
+    // GM-snake-45：食物密度 ×2.5（100 → 250）
+    expect(SNAKE_FOOD_COUNT).toBe(250);
     expect(SNAKE_ITEM_COUNT).toBe(8);
     expect(SNAKE_MIN_TURN_RADIUS).toBe(25);
     // 道具是注册表：种类、kind 与规格一致，加新道具只加一项
     expect(SNAKE_ITEM_DEFS.map(d => d.key)).toEqual(['magnet', 'star']);
     expect(SNAKE_ITEM_DEFS.map(d => d.kind)).toEqual([2, 3]);
+    // GM-snake-45：道具放大到 15px（原 11），食物最大档 18px 不到
+    expect(SNAKE_ITEM_DEFS.every(d => d.radius === 15)).toBe(true);
   });
 
   test('建局：食物/道具按目标数量铺满，拾取物 id 唯一，蛇在界内', () => {
