@@ -19,7 +19,7 @@ import constant, { isRobotDifficulty } from '../constant';
 import { MAsset, MAssetPack, MGame, MMatch, MPlayer, MPlayerAsset, MRoom, MUser } from '../models';
 import { addRobotToRoom } from '../services/RobotService';
 import { invalidatePackCache } from '../services/VoicePackService';
-import { assetsService, kindOfGroup, listPacks, purgePack, DEFAULT_PACK_ID } from '../services/AssetsService';
+import { assetsService, kindOfGroup, listPacks, purgePack, DEFAULT_PACK_ID, validateSkinMeta } from '../services/AssetsService';
 import { roomService } from '../services/RoomService';
 import { getGameParamSchema } from '../services/GameParamsService';
 import { getGameDefaultParams, isGameParamsDefault, normalizeGameParams } from '../games/paramsRegistry';
@@ -397,6 +397,17 @@ function normalizeAsset(body: any, existing?: any) {
   if (kind !== 'audio' && kind !== 'image') throw new Error('kind 只能是 audio 或 image');
   const url = body.url !== undefined ? assertUrl(body.url) : existing?.url;
   if (!url) throw new Error('缺少 url');
+  const meta = body.meta !== undefined ? body.meta : (existing?.meta || {});
+  // GM-snake-39：皮肤按类型校验必填部件。不静默降级 —— 缺图的皮肤不让进库，
+  // 否则对局里会少画一个部件，玩家以为是 bug。
+  const equippable = body.equippable !== undefined ? body.equippable === true : (existing?.equippable === true);
+  if (kind === 'image' && equippable) {
+    const missing = validateSkinMeta(meta, url);
+    if (missing.length) {
+      const type = String((meta as any)?.skin_type || 'single');
+      throw new Error(`皮肤缺少「${missing.join('、')}」：${type} 类型必须都有图`);
+    }
+  }
   return {
     pack,
     game,
@@ -405,9 +416,9 @@ function normalizeAsset(body: any, existing?: any) {
     label: body.label !== undefined ? String(body.label) : (existing?.label || key),
     kind,
     url,
-    meta: body.meta !== undefined ? body.meta : (existing?.meta || {}),
+    meta,
     // 玩家级可装备外观：勾了才能在设置里装备（存 players.skin）
-    equippable: body.equippable !== undefined ? body.equippable === true : (existing?.equippable === true),
+    equippable,
     free: body.free !== undefined ? body.free === true : (existing?.free === true),
     status: body.status !== undefined ? (Number(body.status) ? 1 : 0) : (existing?.status ?? 1),
     order: body.order !== undefined ? Number(body.order) || 0 : (existing?.order ?? 0),

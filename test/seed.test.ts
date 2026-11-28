@@ -1,5 +1,9 @@
 import { describe, test, expect } from 'bun:test';
-import { SEED_GAMES, SEED_ROBOTS, robotPlayerSeed, officialRoomSeeds, OFFICIAL_ROOMS_PER_GAME, SNAKE_ENDLESS_BOT_COUNT, stripRobotEmoji } from '../src/seed.data';
+import { SEED_GAMES, SEED_ROBOTS, SEED_SKIN_SAMPLES, robotPlayerSeed, officialRoomSeeds, OFFICIAL_ROOMS_PER_GAME, SNAKE_ENDLESS_BOT_COUNT, stripRobotEmoji } from '../src/seed.data';
+import { missingArenaVariantKeys, staleVariantNumbers } from '../src/seed';
+import { normalizeSkinMeta } from '../src/services/AssetsService';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 
 describe('种子数据一致性', () => {
   test('基础游戏：五子棋、象棋、黑白棋、国际象棋、2048、俄罗斯方块、贪吃蛇', () => {
@@ -163,5 +167,141 @@ describe('人机昵称前缀清洗（存量库迁移用）', () => {
   test('幂等：洗过一次再洗不变', () => {
     const once = stripRobotEmoji('🤖 贪吃蛇 1 号');
     expect(stripRobotEmoji(once)).toBe(once);
+  });
+});
+
+/**
+ * 竞技场属性自愈（GM-snake-34 / 线上真实故障）：
+ * 库里 games.snake.variants[].arena 缺失 → 匹配认不出竞技场玩法 →
+ * 官方无尽桌（常驻 playing）一张都选不上 → 玩家被丢进「自己新开的一张桌」。
+ * 这里盯住「缺了就补、只补 arena、已补过的不动」。
+ */
+describe('竞技场玩法属性自愈（games.variants[].arena）', () => {
+  const seed = [{ key: 'endless', arena: true }, { key: 'team' }];
+
+  test('库里缺 arena 的竞技场变体被识别出来', () => {
+    expect(missingArenaVariantKeys(seed, [{ key: 'endless' }, { key: 'team' }])).toEqual(['endless']);
+    expect(missingArenaVariantKeys(seed, [{ key: 'endless', arena: false }])).toEqual(['endless']);
+  });
+
+  test('已经补过就什么都不做（幂等，可以每次启动都跑）', () => {
+    expect(missingArenaVariantKeys(seed, [{ key: 'endless', arena: true }, { key: 'team' }])).toEqual([]);
+  });
+
+  test('非竞技场变体永远不被置 true', () => {
+    // team 不是竞技场玩法：库里缺 arena 也不补
+    expect(missingArenaVariantKeys(seed, [{ key: 'endless', arena: true }, { key: 'team' }])).toEqual([]);
+  });
+
+  test('库里没有这个变体（运营删了）不凭空补', () => {
+    expect(missingArenaVariantKeys(seed, [{ key: 'team' }])).toEqual([]);
+    expect(missingArenaVariantKeys(seed, [])).toEqual([]);
+  });
+
+  test('真实种子数据：只有贪吃蛇 endless 是竞技场', () => {
+    const snake = SEED_GAMES.find(g => g.slug === 'snake')!;
+    const db = snake.variants!.map(v => ({ key: v.key, arena: undefined }));
+    expect(missingArenaVariantKeys(snake.variants!, db)).toEqual(['endless']);
+  });
+});
+
+/**
+ * 变体人数上限自愈（SB-060 续）：团队玩法的 `numbers.max` 就是**每队人数**，
+ * 库里写错（曾出现 max=30）时新房间会继承错值 → 服务端按 room.numbers.max 拦人失效。
+ */
+describe('变体人数上限自愈（games.variants[].numbers）', () => {
+  const seed = [
+    { key: 'endless', numbers: { min: 1, max: 10 } },
+    { key: 'team', numbers: { min: 2, max: 5 } },
+  ];
+
+  test('库里人数上限与代码不一致的变体被识别出来', () => {
+    expect(staleVariantNumbers(seed, [
+      { key: 'endless', numbers: { min: 1, max: 10 } },
+      { key: 'team', numbers: { min: 2, max: 30 } },
+    ])).toEqual([{ key: 'team', min: 2, max: 5 }]);
+  });
+
+  test('下限不一致也要校正', () => {
+    expect(staleVariantNumbers(seed, [
+      { key: 'endless', numbers: { min: 6, max: 10 } },
+    ])).toEqual([{ key: 'endless', min: 1, max: 10 }]);
+  });
+
+  test('库里整块 numbers 缺失 → 按种子补上', () => {
+    expect(staleVariantNumbers(seed, [{ key: 'team' }])).toEqual([{ key: 'team', min: 2, max: 5 }]);
+  });
+
+  test('已经一致就什么都不做（幂等，可以每次启动都跑）', () => {
+    expect(staleVariantNumbers(seed, [
+      { key: 'endless', numbers: { min: 1, max: 10 } },
+      { key: 'team', numbers: { min: 2, max: 5 } },
+    ])).toEqual([]);
+  });
+
+  test('库里没有这个变体（运营删了）不凭空补', () => {
+    expect(staleVariantNumbers(seed, [])).toEqual([]);
+    expect(staleVariantNumbers(seed, [{ key: 'team', numbers: { min: 2, max: 5 } }])).toEqual([]);
+  });
+
+  test('种子没写 numbers 的变体不动库里的值', () => {
+    expect(staleVariantNumbers([{ key: 'pvp' }], [{ key: 'pvp', numbers: { min: 2, max: 2 } }])).toEqual([]);
+  });
+
+  test('真实种子数据：贪吃蛇团队玩法应该是每队 5 人', () => {
+    const snake = SEED_GAMES.find(g => g.slug === 'snake')!;
+    // 线上真实脏数据：团队变体是 min 2 / max 30（其余变体正常）
+    const db = snake.variants!.map(v => ({
+      key: v.key,
+      numbers: { min: v.numbers!.min, max: v.key === 'team' ? 30 : v.numbers!.max },
+    }));
+    expect(staleVariantNumbers(snake.variants!, db)).toEqual([{ key: 'team', min: 2, max: 5 }]);
+  });
+});
+
+/**
+ * 示例皮肤（GM-snake-39）：五种类型各一条，用来验证「单图 / 头身 / 头身尾 /
+ * 两种身体交替 / 全功能」在真实数据里都能画出正确的部件数量。
+ * 素材是程序化 SVG，必须真的在 public 下（否则清单里全是死链，客户端只能回退矢量）。
+ */
+describe('GM-snake-39 示例皮肤覆盖五种类型', () => {
+  const partsOf = (asset: typeof SEED_SKIN_SAMPLES[number]) => normalizeSkinMeta(asset.meta, asset.url);
+
+  test('五种类型每样至少一条', () => {
+    const types = new Set(SEED_SKIN_SAMPLES.map(a => partsOf(a).skinType));
+    for (const t of ['single', 'head_body', 'head_body_tail', 'alt_body', 'head_alt_body_tail']) {
+      expect(types.has(t as any), t).toBe(true);
+    }
+  });
+
+  test('每种类型的部件数量与类型匹配（1/2/3/2/4）', () => {
+    const want: Record<string, number> = {
+      single: 1, head_body: 2, head_body_tail: 3, alt_body: 2, head_alt_body_tail: 4,
+    };
+    for (const asset of SEED_SKIN_SAMPLES) {
+      const p = partsOf(asset);
+      const have = [p.body, p.bodyAlt, p.head, p.tail].filter(Boolean).length;
+      expect(have, `${asset.key} (${p.skinType})`).toBe(want[p.skinType]);
+    }
+  });
+
+  test('全部部件图都在 public 下真实存在', () => {
+    for (const asset of SEED_SKIN_SAMPLES) {
+      const p = partsOf(asset);
+      for (const url of [asset.url, p.body, p.bodyAlt, p.head, p.tail]) {
+        if (!url) continue;
+        expect(existsSync(join(import.meta.dir, '..', 'public', url)), url).toBe(true);
+      }
+    }
+  });
+
+  test('示例皮肤都可装备、都免授权（否则玩家在设置里看不到）', () => {
+    for (const asset of SEED_SKIN_SAMPLES) {
+      expect(asset.equippable).toBe(true);
+      expect(asset.free).toBe(true);
+      expect(asset.status).toBe(1);
+      expect(asset.game).toBe('snake');
+      expect(asset.group).toBe('snake');
+    }
   });
 });

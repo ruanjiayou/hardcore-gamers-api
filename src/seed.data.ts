@@ -132,7 +132,7 @@ export const SEED_GAMES: IGame[] = [
     _id: 'snake',
     slug: 'snake',
     title: '贪吃蛇',
-    desc: '经典贪吃蛇：虚拟摇杆任意方向实时转向，无尽挑战 1–10 人同图刷分（死亡弹框选重生/退出），团队模式 6 队同场竞技（每队最多 5 人）。',
+    desc: '经典贪吃蛇：虚拟摇杆任意方向实时转向，无尽挑战 1–10 人同图刷分（死亡弹框选重生/退出），团队模式 3 队同场竞技（每队最多 5 人）。',
     icon: '🐍',
     genre: GameGenre.puzzle,
     // 两种玩法都是房间制：官方桌提前建好，进房即玩
@@ -378,6 +378,43 @@ function seedAsset(
     updatedAt: SEED_TIME,
   };
 }
+
+/**
+ * 示例皮肤素材（GM-snake-39）：五种类型各一条，用来验证「单图 / 头身 / 头身尾 /
+ * 两种身体交替 / 全功能」都能真的画出来。素材是程序化 SVG（`public/skins/arcade/snake/snake/`）。
+ *
+ * 这些是**演示数据**：每次启动缺失才补（后台改过/下架过的行不动），
+ * 不想要就在后台删掉（删掉会随下次启动重生，长期不用建议后台「下架」）。
+ */
+const SKIN_DIR = '/skins/arcade/snake/snake/';
+const SKIN_SAMPLES: { key: string; label: string; body: string; meta: Record<string, string> }[] = [
+  { key: 'lava', label: '熔岩', body: 'lava.svg', meta: { skin_type: 'single' } },
+  { key: 'forest', label: '森蚺', body: 'forest-body.svg', meta: { skin_type: 'head_body', head: 'forest-head.svg' } },
+  {
+    key: 'crystal', label: '水晶', body: 'crystal-body.svg',
+    meta: { skin_type: 'head_body_tail', head: 'crystal-head.svg', tail: 'crystal-tail.svg' },
+  },
+  { key: 'scale', label: '熔岩鳞', body: 'scale-a.svg', meta: { skin_type: 'alt_body', body_alt: 'scale-b.svg' } },
+  {
+    key: 'rex', label: '帝王', body: 'scale-a.svg',
+    meta: { skin_type: 'head_alt_body_tail', head: 'rex-head.svg', body_alt: 'scale-b.svg', tail: 'rex-tail.svg' },
+  },
+];
+
+/** 示例皮肤的 meta：把部件文件名补成完整 URL（身体图就是 url，不进 meta） */
+function skinSampleMeta(meta: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = { ...meta };
+  for (const key of ['head', 'tail', 'body_alt']) {
+    if (out[key]) out[key] = SKIN_DIR + out[key];
+  }
+  return out;
+}
+
+export const SEED_SKIN_SAMPLES: IAsset[] = SKIN_SAMPLES.map((sample, i) => seedAsset(
+  'default', 'snake', 'snake', sample.key,
+  SKIN_DIR + sample.body, sample.label, 20 + i, true, true,
+  skinSampleMeta(sample.meta),
+));
 
 export const SEED_ASSETS: IAsset[] = [];
 for (const game of AUDIO_GAME_IDS) {

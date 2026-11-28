@@ -12,7 +12,7 @@ import mongoose from 'mongoose';
 import { MAsset, MAssetPack, MGame, MMeta, MPlayer, MRoom, MUser } from './models';
 import config from './config';
 import redis from './utils/redis';
-import { SEED_ASSETS, SEED_ASSET_PACKS, SEED_GAMES, SEED_ROBOTS, robotPlayerSeed, officialRoomSeeds, stripRobotEmoji } from './seed.data';
+import { SEED_ASSETS, SEED_ASSET_PACKS, SEED_GAMES, SEED_ROBOTS, SEED_SKIN_SAMPLES, robotPlayerSeed, officialRoomSeeds, stripRobotEmoji } from './seed.data';
 import { normalizeOwner } from './utils/roomPolicy';
 import type { IAsset } from './types';
 
@@ -191,6 +191,37 @@ export async function seedAssets(): Promise<SeedResult> {
 }
 
 /**
+ * 示例皮肤（GM-snake-39）：五种皮肤类型各一条，**缺了才补**。
+ *
+ * 为什么不塞进 `SEED_ASSETS`：那个有一次性标记（`ASSETS_SEED_KEY`），线上早就跑过了，
+ * 新加的条目永远不会进库。这里和 `seedOfficialRooms()` 一样按业务键 `$setOnInsert`，
+ * 每次启动校验一遍：新皮肤能进已有库，后台改过/下架过的行一条都不动。
+ */
+export async function seedSkinSamples(): Promise<SeedResult> {
+  // 先确保 `default` 包存在。线上老库只有 classic / ambient / arcade 三个主题包，
+  // `default` 包从来没被创建过（`seedAssets` 有一次性标记，跑过一次就再也不建包了）——
+  // 示例皮肤写进 default 包却查不到包，就会被 `composeManifest` 当孤儿资源整组丢掉。
+  for (const pack of SEED_ASSET_PACKS) {
+    await MAssetPack.updateOne({ _id: pack._id }, { $setOnInsert: pack }, { upsert: true });
+  }
+  let inserted = 0;
+  for (const asset of SEED_SKIN_SAMPLES) {
+    const res = await MAsset.updateOne(
+      { pack: asset.pack, game: asset.game, group: asset.group, key: asset.key },
+      { $setOnInsert: asset },
+      { upsert: true },
+    );
+    if (res.upsertedCount) inserted++;
+  }
+  if (inserted) {
+    // 清单按游戏缓存，补了资源要清一下，否则客户端还是旧清单
+    await redis.del(config.prefix + 'asset-packs').catch(() => 0);
+    console.log(`🎨 示例皮肤补齐：${inserted} 条`);
+  }
+  return { inserted, kept: 0 };
+}
+
+/**
  * 一次性结构迁移的标记：资源从「包级共用」改成「按游戏各配一份」。
  * 与 `ASSETS_SEED_KEY` 分开：灌种子和改结构是两件事，各自有各的一次性标记。
  */
@@ -251,49 +282,97 @@ export async function migrateAssetsToGameScope(): Promise<{ bgmRows: number; mar
   return { bgmRows, marked: marked.modifiedCount };
 }
 
-/** 一次性初始化标记：竞技场玩法属性已迁移 */
-const ARENA_VARIANTS_KEY = 'arena_variants_v1';
+/**
+ * 纯函数：库里哪些竞技场变体缺 `arena` 标记。
+ *
+ * 只认库里**已经存在**的变体：运营把某个变体删了，这里不凭空补一条。
+ * 返回值只用于把 `arena` 置 true，别的一概不动（games 文档以运营后台为准）。
+ */
+export function missingArenaVariantKeys(
+  seedVariants: readonly { key: string; arena?: boolean }[],
+  dbVariants: readonly { key?: string; arena?: boolean }[],
+): string[] {
+  return seedVariants
+    .filter(v => v.arena === true)
+    .map(v => v.key)
+    .filter(key => {
+      const db = dbVariants.find(v => v.key === key);
+      return !!db && db.arena !== true;
+    });
+}
 
 /**
- * 一次性迁移：把「常驻竞技场」玩法属性补进线上库的 games 文档。
+ * 纯函数：库里哪些变体的 `numbers` 与代码里的不一致。
+ *
+ * 为什么 `numbers` 也归「结构字段」而不是「运营配置」：
+ * - 变体的人数上限会被**新建房间继承**（`matchRoom` / `createRoom` 用 `variant.numbers || game.numbers`），
+ *   库里的旧值会一路传下去；
+ * - 团队玩法的 `max` 就是**每队人数**，服务端按 `room.numbers.max` 拦人
+ *   （`RoomService.joinRoom` 的「房间已满」判断），写错就变成「一队 30 人」。
+ * 所以和 `officialRoomSeeds()` 每次启动校正官方桌 `numbers` 一样，游戏侧也对齐。
+ *
+ * 只认库里**已经存在**的变体：运营删掉的变体不凭空补；种子没写 numbers 的变体不动。
+ */
+export function staleVariantNumbers(
+  seedVariants: readonly { key: string; numbers?: { min: number; max: number } }[],
+  dbVariants: readonly { key?: string; numbers?: { min?: number; max?: number } }[],
+): { key: string; min: number; max: number }[] {
+  const out: { key: string; min: number; max: number }[] = [];
+  for (const sv of seedVariants) {
+    if (!sv.numbers) continue;
+    const db = dbVariants.find(v => v.key === sv.key);
+    if (!db) continue;
+    if (db.numbers?.min !== sv.numbers.min || db.numbers?.max !== sv.numbers.max) {
+      out.push({ key: sv.key, min: sv.numbers.min, max: sv.numbers.max });
+    }
+  }
+  return out;
+}
+
+/**
+ * 自愈：把「玩法结构」字段对齐进库里的 games 文档（**每次启动都校验**）。
  *
  * 背景：`arena` 是**玩法结构**属性（跟 `teams` 同级，不是运营可配项），
- * 但 games 文档以运营后台为准、seed 不碰已存在的行 →
- * 库里已有的贪吃蛇文档缺这个字段，竞技场判定（room.settings.arena）就全部失效。
+ * 但 games 文档以运营后台为准、`seedGames` 不碰已存在的行 →
+ * 库里已有的贪吃蛇文档缺这个字段时，竞技场判定（`matchRoom` 的 `variant.arena`）直接失效：
+ * 无尽桌被当成普通房间玩法，匹配只找 `status=waiting` 的桌子 —— 而竞技场官方桌常驻
+ * `playing`，一张都选不上 → 玩家被丢进「自己新开的一张桌」。
  *
- * 只按代码里的 SEED_GAMES 补齐「arena」这一个字段，不动其它运营配置。
- * 跑过一次写标记，之后不再执行。
+ * 为什么**不用**一次性标记（踩过的坑）：`arena` 早先用 `arena_variants_v1` 标记迁移过一次，
+ * 那次写入被 Mongoose 的 strict 白名单丢掉（当时 variants 子文档还没声明 arena），
+ * 但标记已经写进 `meta` → 之后永不重跑，线上库里 arena 一直是 undefined。
+ * 现在每次启动都比对一遍：缺了就补（`modifiedCount` 为 0 会告警），已经对了就什么都不做。
+ * 同一份逻辑顺带对齐变体的人数上限（`numbers`，团队玩法里它等于每队人数，见 `staleVariantNumbers`）。
  */
-export async function migrateArenaVariants(): Promise<{ games: number; marked: boolean }> {
-  const marker = await MMeta.findById(ARENA_VARIANTS_KEY).lean(true);
-  if (marker) return { games: 0, marked: false };
-
+export async function migrateGameVariants(): Promise<{ games: number }> {
   let games = 0;
   for (const seed of SEED_GAMES) {
-    const arenaKeys = (seed.variants || []).filter(v => v.arena === true).map(v => v.key);
-    if (!arenaKeys.length) continue;
     const game = await MGame.findOne({ slug: seed.slug }).lean(true) as any;
     if (!game) continue;
     const variants: any[] = game.variants || [];
-    let changed = false;
+    const missingArena = missingArenaVariantKeys(seed.variants || [], variants);
+    const staleNumbers = staleVariantNumbers(seed.variants || [], variants);
+    if (!missingArena.length && !staleNumbers.length) continue;
     for (const v of variants) {
-      if (arenaKeys.includes(v.key) && v.arena !== true) {
-        v.arena = true;
-        changed = true;
-      }
+      if (missingArena.includes(v.key)) v.arena = true;
+      const n = staleNumbers.find(x => x.key === v.key);
+      if (n) v.numbers = { min: n.min, max: n.max };
     }
-    if (changed) {
-      await MGame.updateOne({ _id: game._id }, { $set: { variants } });
+    const res = await MGame.updateOne({ _id: game._id }, { $set: { variants } });
+    if (res.modifiedCount) {
       games++;
+      const detail = [
+        missingArena.length ? `arena: ${missingArena.join(',')}` : '',
+        staleNumbers.length ? `numbers: ${staleNumbers.map(n => `${n.key}→${n.min}-${n.max}`).join(',')}` : '',
+      ].filter(Boolean).join(' / ');
+      console.log(`🏟 玩法结构字段校正 games.${seed.slug}：${detail}`);
+    } else {
+      // 写入没生效：多半是 schema 的 variants 子文档没声明这些字段（strict 会静默丢弃）
+      console.warn(`⚠️ 玩法结构字段写入未生效：games.${seed.slug} —— 检查 models 里 variants 子文档是否声明了 arena / numbers`);
     }
   }
-  await MMeta.updateOne(
-    { _id: ARENA_VARIANTS_KEY },
-    { $set: { value: { games, at: new Date() }, updatedAt: new Date() } },
-    { upsert: true },
-  );
-  if (games) console.log(`🏟 竞技场玩法属性迁移：${games} 个游戏已补 arena 标记`);
-  return { games, marked: true };
+  if (games) console.log(`🏟 玩法结构字段校正：${games} 个游戏已对齐`);
+  return { games };
 }
 
 /** 服务启动时统一初始化 */
@@ -302,8 +381,9 @@ export async function seedAll() {
   await seedRobots();
   await seedOfficialRooms();
   await seedAssets();
+  await seedSkinSamples();
   await migrateAssetsToGameScope();
-  await migrateArenaVariants();
+  await migrateGameVariants();
 }
 
 // 支持作为脚本单独运行：bun run seed（server 目录下）

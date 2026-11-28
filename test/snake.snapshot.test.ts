@@ -8,7 +8,8 @@
  * 增删协议只带 id → 客户端食物纹丝不动，看起来就是「吸的效果没了」。
  */
 import { describe, expect, test } from 'bun:test';
-import { computeFoodPayload } from '../src/services/SnakeRuntimeService';
+import { SnakeRuntimeService, computeFoodPayload } from '../src/services/SnakeRuntimeService';
+import { createSnakeState } from '../src/games/snake/rules';
 import type { SnakeFoodItem } from '../src/games/snake/rules';
 
 const food = (id: number, x = 0, y = 0): SnakeFoodItem => ({ id, x, y, r: 8, v: 1, k: 0, t: 0 });
@@ -82,5 +83,52 @@ describe('贪吃蛇快照 · 拾取物增量', () => {
     const prev = new Map([[1, { x: 100, y: 100 }]]);
     const p = computeFoodPayload(prev, [food(1, 130, 90)], true);
     expect(p.foodMove).toBeUndefined();
+  });
+});
+
+/**
+ * 蛇皮肤下发：`snakes[]` 必须带 `skin`。
+ *
+ * 为什么值得单测：客户端的蛇身渲染只认 `snake.skin`（`Scene2D` 里
+ * `skinPattern(snake.skin)`），空串就走默认皮肤。skin 原来**只**放在 `players[]` 里，
+ * `snakes[]` 没有这个字段 → 客户端每条蛇都是空串 → 全场统一回退默认皮肤（蓝色斜线），
+ * 玩家自己装备的「糖果」皮肤根本不生效。
+ */
+describe('贪吃蛇快照 · 蛇皮肤', () => {
+  const makeSnapshot = (skins: Record<string, string>) => {
+    const svc = new SnakeRuntimeService();
+    const state = createSnakeState(Object.keys(skins), { variant: 'endless' });
+    const rt = {
+      match_id: 'm1',
+      room_id: 'r1',
+      variant: 'endless',
+      state,
+      base: {},
+      timer: null,
+      lastTickAt: Date.now(),
+      names: new Map(Object.keys(skins).map(id => [id, `名-${id}`])),
+      skins: new Map(Object.entries(skins).filter(([, v]) => v)),
+      foodPos: new Map(),
+      needFull: 1,
+    };
+    return (svc as any).toSnapshot(rt) as any;
+  };
+
+  test('装备了皮肤的蛇：snakes[] 里带上该皮肤的 asset id', () => {
+    const snap = makeSnapshot({ p1: 'arcade_snake_snake_candy', p2: 'arcade_snake_snake_neon' });
+    expect(snap.snakes.find((s: any) => s.id === 'p1').skin).toBe('arcade_snake_snake_candy');
+    expect(snap.snakes.find((s: any) => s.id === 'p2').skin).toBe('arcade_snake_snake_neon');
+  });
+
+  test('没装备皮肤的蛇（人机）：下发空串，客户端回退默认皮肤', () => {
+    const snap = makeSnapshot({ p1: 'arcade_snake_snake_candy', bot1: '' });
+    expect(snap.snakes.find((s: any) => s.id === 'bot1').skin).toBe('');
+  });
+
+  test('snakes[] 与 players[] 的皮肤逐条一致', () => {
+    const snap = makeSnapshot({ p1: 'arcade_snake_snake_candy', p2: '', p3: 'arcade_snake_snake_neon' });
+    for (const s of snap.snakes) {
+      expect(snap.players.find((p: any) => p.id === s.id).skin).toBe(s.skin);
+    }
   });
 });

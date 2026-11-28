@@ -106,6 +106,13 @@ export interface SnakeSnapshot {
   foodFull?: boolean;
   snakes: {
     id: string;
+    /**
+     * 蛇皮肤（asset id）；空串 = 没装备，客户端回退默认皮肤。
+     *
+     * 必须放在 `snakes[]` 里而不是只放 `players[]`：客户端渲染只认
+     * `snake.skin`（`Scene2D.skinPattern(snake.skin)`），拿不到就全场统一默认皮肤。
+     */
+    skin: string;
     /** 所属队伍（团队模式）；空串表示无队伍 */
     team: string;
     /** 蛇头坐标（像素） */
@@ -727,6 +734,7 @@ export class SnakeRuntimeService {
       ...foodPayload,
       snakes: state.snakes.map(s => ({
         id: s.id,
+        skin: rt.skins.get(s.id) || '',
         team: s.team || '',
         x: Math.round(s.x * 10) / 10,
         y: Math.round(s.y * 10) / 10,

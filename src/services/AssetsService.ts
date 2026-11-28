@@ -54,6 +54,82 @@ export function isSkinAsset(asset: Pick<IAsset, 'group' | 'kind' | 'equippable'>
   return asset.equippable === true && asset.kind === 'image';
 }
 
+/**
+ * 皮肤类型（GM-snake-39）：一张图 = 一套部件。
+ *
+ * | type | 部件 | 张数 |
+ * |---|---|---|
+ * | `single` | body | 1 |
+ * | `head_body` | head + body | 2 |
+ * | `head_body_tail` | head + body + tail | 3 |
+ * | `alt_body` | body + bodyAlt（沿身体交替） | 2 |
+ * | `head_alt_body_tail` | head + body + bodyAlt + tail | 4 |
+ *
+ * **类型只用于后台表单与校验**。运行期客户端只认部件本身（有头就画头、
+ * 有 alt 就交替、有尾就收尾），所以「声明了却没填」只是少画一个部件，不会崩。
+ */
+export const SKIN_TYPES = ['single', 'head_body', 'head_body_tail', 'alt_body', 'head_alt_body_tail'] as const;
+export type SkinType = typeof SKIN_TYPES[number];
+
+/** 一套皮肤的四种部件 URL（空串 = 没有） */
+export interface SkinParts {
+  skinType: SkinType;
+  /** 身体：`single`/`head_body`/`head_body_tail` 是可平铺纹理；`alt_body` 系是「一节蛇身」贴图 */
+  body: string;
+  /** 交替身体的第二张（只有 alt 类才有） */
+  bodyAlt: string;
+  head: string;
+  tail: string;
+}
+
+const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+
+/** 每种类型要求的部件（后台保存校验用；顺序即表单顺序） */
+const SKIN_REQUIRED: Record<SkinType, (keyof Omit<SkinParts, 'skinType'>)[]> = {
+  single: ['body'],
+  head_body: ['head', 'body'],
+  head_body_tail: ['head', 'body', 'tail'],
+  alt_body: ['body', 'bodyAlt'],
+  head_alt_body_tail: ['head', 'body', 'bodyAlt', 'tail'],
+};
+
+const isSkinType = (v: string): v is SkinType => (SKIN_TYPES as readonly string[]).includes(v);
+
+/**
+ * 把 `assets.meta` 归一化成完整部件集合（**服务端唯一的真相源**）。
+ *
+ * - 存量数据 `meta = {}` → `single`，`body` 取 `url`，零迁移。
+ * - `skin_type` 缺失或非法时不采信，按**实际填了哪些槽**推断
+ *   （有 alt → alt 类；有 head → 头身类；否则单图），所以旧数据的 `meta.head` 仍然生效。
+ * - 空串一律当「没有」，避免拼出 `:head` 这种半截 key。
+ */
+export function normalizeSkinMeta(meta: Record<string, unknown> | undefined, fallbackUrl: string): SkinParts {
+  const m = meta || {};
+  const body = str(m.body) || str(fallbackUrl);
+  const bodyAlt = str(m.body_alt);
+  const head = str(m.head);
+  const tail = str(m.tail);
+  const declared = str(m.skin_type);
+  const skinType: SkinType = isSkinType(declared)
+    ? declared
+    : bodyAlt
+      ? (head && tail ? 'head_alt_body_tail' : 'alt_body')
+      : head
+        ? (tail ? 'head_body_tail' : 'head_body')
+        : 'single';
+  return { skinType, body, bodyAlt, head, tail };
+}
+
+/**
+ * 后台保存前的校验：该类型要求的部件是否齐全。返回缺失的部件名（空数组 = 通过）。
+ *
+ * 这里**不做静默降级**——脏数据根本不让进库；只有历史数据才走 `normalizeSkinMeta` 的推断。
+ */
+export function validateSkinMeta(meta: Record<string, unknown> | undefined, fallbackUrl: string): string[] {
+  const parts = normalizeSkinMeta(meta, fallbackUrl);
+  return SKIN_REQUIRED[parts.skinType].filter(k => !parts[k]);
+}
+
 /** 清单里的一条资源（图片分组的 item） */
 export interface AssetManifestItem {
   id: string;
@@ -67,6 +143,15 @@ export interface AssetManifestItem {
   body: string;
   /** 蛇头图；只有配了 meta.head 的皮肤才有 */
   head?: string;
+  /** 交替身体的第二张图（alt 类皮肤才有） */
+  bodyAlt?: string;
+  /** 尾巴图（*_tail 类皮肤才有） */
+  tail?: string;
+  /**
+   * 皮肤类型（GM-snake-39）。只有可装备的图片资源才下发；
+   * 食物/道具这类主题资源没有类型概念。
+   */
+  skinType?: SkinType;
   /** 玩家级可装备（能在设置里勾选装备） */
   equippable: boolean;
   /** 玩家是否有权使用（free 或已授予） */
@@ -139,10 +224,17 @@ export function composeManifest(
 
   for (const a of rows.values()) {
     if (a.kind === 'image') {
-      const body = typeof a.meta?.body === 'string' && a.meta.body ? a.meta.body : a.url;
-      const head = typeof a.meta?.head === 'string' && a.meta.head ? a.meta.head : '';
+      // 皮肤走四槽归一化（GM-snake-39）；非皮肤图只有 body 一个槽
+      const skinnable = isSkinAsset(a);
+      const parts = skinnable ? normalizeSkinMeta(a.meta, a.url) : null;
+      const body = parts ? parts.body : (str(a.meta?.body) || a.url);
+      const head = parts ? parts.head : str(a.meta?.head);
+      const tail = parts ? parts.tail : '';
+      const bodyAlt = parts ? parts.bodyAlt : '';
       images[a._id] = body;
       if (head) images[`${a._id}:head`] = head;
+      if (tail) images[`${a._id}:tail`] = tail;
+      if (bodyAlt) images[`${a._id}:alt`] = bodyAlt;
       const item: AssetManifestItem = {
         id: a._id,
         group: a.group,
@@ -151,7 +243,10 @@ export function composeManifest(
         url: body,
         body,
         ...(head ? { head } : {}),
-        equippable: isSkinAsset(a),
+        ...(bodyAlt ? { bodyAlt } : {}),
+        ...(tail ? { tail } : {}),
+        ...(parts ? { skinType: parts.skinType } : {}),
+        equippable: skinnable,
         owned: a.free || !!options.owned?.has(a._id),
         equipped: false,
       };
