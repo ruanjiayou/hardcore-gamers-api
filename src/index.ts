@@ -114,6 +114,18 @@ matchQueue.bindJoiner(async (waiter, room) => {
 // 访问日志必须最先挂：连 404 也要留痕，否则「接口不存在」无从查起
 app.use(requestLogger);
 app.use(express.json());
+/**
+ * 皮肤/食物图允许跨域读像素（只有静态资源，不含接口）。
+ *
+ * 前端 `skinTile()` 要把贴图转成位图、读四角判断「圆贴图还是满幅图」；
+ * canvas 一旦被跨域图片污染，`getImageData` 就会抛错。前端加载这些图时带
+ * `crossOrigin="anonymous"`，这里必须给出 `Access-Control-Allow-Origin`，
+ * 否则在 5173 跑 dev（资源在 8087）时判断会失败、圆形皮肤被误裁。
+ */
+app.use('/skins', (_req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  next();
+});
 app.use(express.static('public'));
 
 /**
