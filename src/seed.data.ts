@@ -171,6 +171,24 @@ export const SEED_GAMES: IGame[] = [
     createdAt: new Date(),
     updatedAt: new Date(),
   },
+  {
+    _id: 'fish',
+    slug: 'fish',
+    title: '鱼吃鱼',
+    desc: '横屏鱼吃鱼：从小鱼开局，咬同级与更小的鱼，吃掉尸体肉升级（体型/血量/攻击一起长）。同级攻击力相同、越高级越强，被更大的鱼咬死即结束本局。',
+    icon: '🐟',
+    genre: GameGenre.puzzle,
+    // 首版是纯前端单机（AI 鱼），主页直接开一局、不走房间
+    mode: 'solo',
+    status: 1,
+    numbers: { min: 1, max: 1 },
+    role_config: {
+      mode: 'fixed',
+      roles: [{ name: '玩家', size: 1 }],
+    },
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  },
 ];
 
 /**

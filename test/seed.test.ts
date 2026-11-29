@@ -6,11 +6,11 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
 describe('种子数据一致性', () => {
-  test('基础游戏：五子棋、象棋、黑白棋、国际象棋、2048、俄罗斯方块、贪吃蛇', () => {
-    expect(SEED_GAMES.length).toBe(7);
+  test('基础游戏：五子棋、象棋、黑白棋、国际象棋、2048、俄罗斯方块、贪吃蛇、鱼吃鱼', () => {
+    expect(SEED_GAMES.length).toBe(8);
     const slugs = SEED_GAMES.map(g => g.slug).sort();
-    expect(slugs).toEqual(['2048', 'chess', 'gomoku', 'othello', 'snake', 'tetris', 'xiangqi']);
-    const soloSlugs = ['2048', 'tetris'];
+    expect(slugs).toEqual(['2048', 'chess', 'fish', 'gomoku', 'othello', 'snake', 'tetris', 'xiangqi']);
+    const soloSlugs = ['2048', 'tetris', 'fish'];
     SEED_GAMES.forEach(g => {
       expect(g._id).toBe(g.slug);
       expect(g.title).toBeTruthy();

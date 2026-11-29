@@ -8,7 +8,7 @@ import { resolveLobbyEntry } from '../src/utils/lobbyFallback';
 
 const PUBLIC_ENTRY = 'public/lobby/index.html';
 const gameEntry = (slug: string) => `public/lobby/game/${slug}/index.html`;
-const SLUGS = ['snake', 'gomoku', 'xiangqi', 'othello', 'chess', '2048', 'tetris'];
+const SLUGS = ['snake', 'gomoku', 'xiangqi', 'othello', 'chess', '2048', 'tetris', 'fish'];
 
 describe('resolveLobbyEntry · 公共入口', () => {
   const paths = [
